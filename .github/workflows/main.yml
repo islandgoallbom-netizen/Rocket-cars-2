@@ -1,0 +1,108 @@
+name: ROCKET CARS Build PKG
+
+on:
+  workflow_dispatch:
+    inputs:
+      pkg_tool_url:
+        description: "Direct URL to Linux x64 PkgTool.Core (.zip or .tar.gz)"
+        required: true
+
+jobs:
+  build-pkg:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve project root
+        run: |
+          set -e
+          if [ -d "github-workflows-pkg-build.yml-main/CUSA00034_V01.00" ]; then
+            SRC_ROOT="github-workflows-pkg-build.yml-main"
+          elif [ -d "CUSA00034_V01.00" ]; then
+            SRC_ROOT="."
+          else
+            echo "ERROR: CUSA00034_V01.00 not found"
+            exit 1
+          fi
+          echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
+          ls -la "$SRC_ROOT/CUSA00034_V01.00"
+          ls -lh "$SRC_ROOT/tools/liborbispkg/LibOrbisPkg.dll"
+
+      - name: Stage package files
+        run: |
+          set -e
+          rm -rf stage out
+          mkdir -p stage/sce_sys out
+
+          cp "$SRC_ROOT/CUSA00034_V01.00/icon0.png" stage/sce_sys/
+          cp "$SRC_ROOT/CUSA00034_V01.00/pic0.png" stage/sce_sys/
+          cp "$SRC_ROOT/CUSA00034_V01.00/intro.mp4" stage/sce_sys/
+          cp "$SRC_ROOT/CUSA00034_V01.00/param.json" stage/sce_sys/
+
+          if [ -f "$SRC_ROOT/eboot.bin" ]; then
+            cp "$SRC_ROOT/eboot.bin" stage/eboot.bin
+          elif [ -f "eboot.bin" ]; then
+            cp "eboot.bin" stage/eboot.bin
+          else
+            echo "ERROR: eboot.bin is missing"
+            exit 1
+          fi
+
+      - name: Generate GP4
+        run: |
+          python3 - <<'EOF'
+          import xml.etree.ElementTree as ET
+
+          root = ET.Element("psproject", {"fmt": "gp4", "version": "1000"})
+          volume = ET.SubElement(root, "volume")
+          ET.SubElement(volume, "volume_type").text = "pkg_ps4_app"
+          ET.SubElement(volume, "volume_id").text = "CUSA00034"
+          ET.SubElement(volume, "volume_ts").text = "2026-12-31 22:20:00"
+          ET.SubElement(volume, "package_content_id").text = "UP0000-CUSA00034_00-ROCKETCARS000001"
+          ET.SubElement(volume, "passcode").text = "00000000000000000000000000000000"
+
+          files = ET.SubElement(root, "files", {"img_no": "0"})
+          for targ, orig in [
+              ("sce_sys/param.sfo", "stage/sce_sys/param.sfo"),
+              ("sce_sys/icon0.png", "stage/sce_sys/icon0.png"),
+              ("sce_sys/pic0.png", "stage/sce_sys/pic0.png"),
+              ("sce_sys/intro.mp4", "stage/sce_sys/intro.mp4"),
+              ("eboot.bin", "stage/eboot.bin"),
+          ]:
+              ET.SubElement(files, "file", {"targ_path": targ, "orig_path": orig})
+
+          ET.ElementTree(root).write("stage/rocket-cars.gp4", encoding="utf-8", xml_declaration=True)
+          EOF
+
+      - name: Build PKG with PkgTool.Core
+        run: |
+          set -e
+          mkdir -p /tmp/pkgtool
+          cp "$SRC_ROOT/tools/liborbispkg/LibOrbisPkg.dll" /tmp/pkgtool/
+
+          curl -fsSL "${{ inputs.pkg_tool_url }}" -o /tmp/pkgtool.archive
+          case "${{ inputs.pkg_tool_url }}" in
+            *.tar.gz|*.tgz) tar -xzf /tmp/pkgtool.archive -C /tmp/pkgtool ;;
+            *) unzip -o /tmp/pkgtool.archive -d /tmp/pkgtool ;;
+          esac
+
+          PKG_BIN=$(find /tmp/pkgtool -type f \( -iname "*pkgtool*" -o -executable \) ! -name "*.dll" ! -name "*.pdb" | head -n 1 || true)
+          echo "Detected tool: $PKG_BIN"
+          test -n "$PKG_BIN"
+          chmod +x "$PKG_BIN" || true
+
+          if [[ "$PKG_BIN" == *.dll ]]; then
+            dotnet "$PKG_BIN" pkg_build stage/rocket-cars.gp4 out
+          else
+            "$PKG_BIN" pkg_build stage/rocket-cars.gp4 out
+          fi
+
+          ls -lh out/*.pkg
+
+      - name: Upload PKG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocket-cars-CUSA00034-pkg
+          path: out/*.pkg
+          if-no-files-found: error
